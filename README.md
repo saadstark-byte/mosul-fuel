@@ -5,7 +5,7 @@ An offline map of the gas stations in Mosul and along the road from Bozan throug
 ## Install on iPhone
 
 1. With internet, open the app's link in **Safari**.
-2. Tap **Share**, then **Add to Home Screen**.
+2. Tap **•••** → **Share** → **View More** → **Add to Home Screen** (older iPhones: start with the Share button). Leave "Open as Web App" on.
 3. Open **Mosul Fuel** from the Home Screen and wait until the top says **Offline ready** (about 19 MB).
 4. Turn on Airplane Mode and open it again to check that it works.
 
@@ -29,13 +29,13 @@ The Home Screen app keeps its own copy, separate from Safari. That's why step 3 
 |---|---|---|
 | Map | `docs/data/basemap.pmtiles` (7.8 MB vector tiles) | OpenStreetMap via Protomaps |
 | Roads for routing | `docs/data/graph.bin` (175k road points) | OpenStreetMap via Overpass |
-| Gas stations | `docs/data/stations.json` (81) | OpenStreetMap `amenity=fuel`, kept by `tools/filter_stations.js`: Mosul city, within 1.5 km of the Bozan–Tel Kaif–Mosul road, plus Alqosh |
+| Gas stations | `docs/data/stations.json` (60) | OpenStreetMap `amenity=fuel`, kept by `tools/filter_stations.js`: Mosul city, within 1.5 km of the Bozan–Tel Kaif–Mosul road, plus Alqosh. Duplicates are merged and gas-bottle/LPG places dropped |
 | Government / commercial | `docs/data/station-kinds.json` (`{"kinds": {"<station id>": "gov" or "com"}}`) | Station list from the Jelekan app's developer; names containing حكومي or 450 count as government until then |
 | Place names for search | `docs/data/places.json` (581) | OpenStreetMap `place=*` |
 | Routing | `docs/js/router.js` (Dijkstra / A* on the phone) | — |
 | Directions | `docs/js/nav.js` | — |
 | Offline saving | `docs/sw.js`, `docs/js/offline.js` | — |
 
-To refresh the map data later, run `zsh tools/refresh.sh`, then commit and push. Phones download the update the next time they open the app with internet.
+To refresh the map data later, run `zsh tools/refresh.sh`, then commit and push. Phones download the update the next time they open the app with internet. Updates are all-or-nothing: files are collected and checked first, so a dropped connection never leaves a half-updated app.
 
 Map data © OpenStreetMap contributors, available under the ODbL.

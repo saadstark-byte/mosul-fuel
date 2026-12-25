@@ -20,6 +20,8 @@ window.S = S; // handy for debugging from the console
 /* ---------- small helpers ---------- */
 function toast(msg, ms = 2600) {
   const t = $("toast");
+  // an open window (Settings) covers the page, so show the message inside it
+  (document.querySelector("dialog[open]") || document.body).appendChild(t);
   t.textContent = msg; t.hidden = false;
   clearTimeout(toast._t);
   toast._t = setTimeout(() => (t.hidden = true), ms);
@@ -29,11 +31,29 @@ function setStatus(kind, text) {
   p.className = "pill " + (kind || "");
   $("status-text").textContent = text;
 }
-function showHint(html, onClose) {
-  const h = $("hint");
-  h.innerHTML = html + ' <button type="button" id="hint-x">OK</button>';
-  h.hidden = false;
-  $("hint-x").onclick = () => { h.hidden = true; onClose?.(); };
+// Messages at the top of the map. One shows at a time; the rest wait their turn.
+const hints = [];
+function showHint(html, onOk, { ok = "OK", no = "", onNo = null, key = "", first = false } = {}) {
+  if (key && hints.some((h) => h.key === key)) return;
+  const h = { html, onOk, ok, no, onNo, key };
+  if (first) hints.unshift(h); else hints.push(h);
+  renderHint();
+}
+function dropHint(key) { // e.g. once location works, "Location is off" goes away by itself
+  const i = hints.findIndex((h) => h.key === key);
+  if (i >= 0) { hints.splice(i, 1); renderHint(); }
+  return i >= 0;
+}
+function renderHint() {
+  const el = $("hint"), h = hints[0];
+  el.hidden = !h || !!S.nav; // nothing may cover the turn banner
+  if (!h) return;
+  el.innerHTML = h.no // a real choice gets big buttons: it may be tapped in a car
+    ? `${h.html}<div class="choice"><button type="button" id="hint-no">${h.no}</button><button type="button" id="hint-x">${h.ok}</button></div>`
+    : `${h.html} <button type="button" id="hint-x">${h.ok}</button>`;
+  const done = (fn) => () => { hints.splice(hints.indexOf(h), 1); renderHint(); fn?.(); };
+  $("hint-x").onclick = done(h.onOk);
+  if (h.no) $("hint-no").onclick = done(h.onNo);
 }
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 function loadUserStations() {
@@ -55,15 +75,17 @@ const KIND_NAME = { gov: "Government", com: "Commercial", "": "Not sure" };
 function loadUserKinds() { try { return JSON.parse(localStorage.getItem(LS_KINDS) || "{}"); } catch { return {}; } }
 function saveUserKinds() { try { localStorage.setItem(LS_KINDS, JSON.stringify(S.userKinds)); } catch { toast("Could not save on this phone"); } }
 function guessKind(s) {
-  const t = [s.name, s.nameAr, s.nameEn, s.operator, s.note].join(" ");
+  const t = [s.name, s.nameAr, s.nameEn, s.operator, s.note, s.hint].join(" ");
   if (/تجار|commercial/i.test(t)) return "com";
   if (/غاز|lpg/i.test(t)) return ""; // LPG (car gas) outlets, not petrol
   if (/حكوم|government|450|٤٥٠/i.test(t)) return "gov";
   return "";
 }
 // your own marking wins, then the station list from Jelekan, then a guess from the name
-function kindOf(s) { return S.userKinds[s.id] ?? S.kindData[s.id] ?? guessKind(s); }
-function kindSource(s) { return s.id in S.userKinds ? "marked by you" : s.id in S.kindData ? "from the station list" : guessKind(s) ? "guessed from the name" : ""; }
+const idsOf = (s) => (s.ids ? [s.id, ...s.ids] : [s.id]); // a merged station answers to all its old ids
+const lookup = (map, s) => { const id = idsOf(s).find((x) => x in map); return id === undefined ? undefined : map[id]; };
+function kindOf(s) { return lookup(S.userKinds, s) ?? lookup(S.kindData, s) ?? guessKind(s); }
+function kindSource(s) { return lookup(S.userKinds, s) !== undefined ? "marked by you" : lookup(S.kindData, s) !== undefined ? "from the station list" : guessKind(s) ? "guessed from its name on the map" : ""; }
 function shown() { return S.govOnly ? S.stations.filter((s) => kindOf(s) === "gov") : S.stations; }
 function setGovOnly(on, remember = true) {
   S.govOnly = on;
@@ -74,6 +96,7 @@ function setGovOnly(on, remember = true) {
   renderList();
 }
 function setKind(s, v) {
+  idsOf(s).forEach((id) => delete S.userKinds[id]);
   S.userKinds[s.id] = v;
   saveUserKinds();
   refreshStationsLayer();
@@ -266,8 +289,9 @@ async function initMap() {
   S.map = new maplibregl.Map({
     container: "map", style, center: HOME.center, zoom: HOME.zoom,
     minZoom: 9, maxZoom: 18.5, maxBounds: [[42.55, 35.95], [43.75, 37.05]],
-    attributionControl: { compact: true }, touchPitch: false,
+    attributionControl: false, touchPitch: false,
   });
+  S.map.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-left");
   S.map.on("style.load", addAppLayers);
   // keep the map credits collapsed to an (i) button so they don't cover the route
   S.map.once("load", () => document.querySelector(".maplibregl-ctrl-attrib")?.classList.remove("maplibregl-compact-show"));
@@ -412,6 +436,7 @@ async function loadData() {
   S.graph = new RoadGraph(buf, ways);
   S.stations.forEach(snapStation);
   if (S.me) rank();
+  offerResume();
 }
 function snapStation(s) {
   const sn = S.graph?.snap(s.lat, s.lon, 400);
@@ -474,7 +499,7 @@ function goToPlace(i) {
   const b = new maplibregl.LngLatBounds([lon, lat], [lon, lat]);
   shown().map((s) => [Geo.dist(lat, lon, s.lat, s.lon), s]).sort((x, y) => x[0] - y[0]).slice(0, 3).forEach(([, s]) => b.extend([s.lon, s.lat]));
   renderList();
-  S.map.fitBounds(b, { padding: { top: 90, bottom: $("sheet").offsetHeight + 40, left: 50, right: 50 }, maxZoom: 15, duration: 900 });
+  S.map.fitBounds(b, { padding: fitPad(50), maxZoom: 15, duration: 900 });
 }
 function endSearchMode() {
   $("search").blur();
@@ -485,7 +510,7 @@ function renderList() {
   const q = $("search").value.trim();
   const match = q ? matcher(q) : null;
   let stations = shown();
-  if (match) stations = stations.filter((s) => match([s.name, s.nameEn, s.nameAr, s.brand, s.operator, s.street, s.note].join(" ")));
+  if (match) stations = stations.filter((s) => match([s.name, s.nameEn, s.nameAr, ...(s.also || []), s.brand, s.operator, s.street, s.note].join(" ")));
   const rows = stations.map((s) => ({
     s, c: S.costs?.get(s.id) || null,
     d: S.me ? Geo.dist(S.me.lat, S.me.lon, s.lat, s.lon) : null,
@@ -522,7 +547,7 @@ function renderList() {
     $("list-sub").textContent = "distance from there";
   } else {
     $("list-title").textContent = `${S.govOnly ? "Government stations" : "Gas stations"} (${stations.length})`;
-    $("list-sub").textContent = S.costs ? "by road from you" : S.me ? (S.graph ? "straight line · you're away from the roads" : "straight line") : "waiting for location…";
+    $("list-sub").textContent = S.costs ? "by road from you" : S.me ? (S.graph ? "straight line · you're away from the roads" : "straight line") : S.gpsOff ? "location is off" : "waiting for location…";
   }
   const empty = match && !rows.length && !placeRows ? `<li class="empty">Nothing found. Try the Arabic or English spelling.${S.govOnly ? " (Showing government stations only.)" : ""}</li>`
     : !match && !rows.length && S.govOnly ? `<li class="empty">No stations are marked as government yet. Tap “All stations”, open a station, and mark it Government.</li>` : "";
@@ -548,60 +573,82 @@ function setSheet(state) {
   c.toggle("collapsed", state === "min");
   c.toggle("expanded", state === "max");
 }
+// iPhone Safari's "vh" unit ignores its toolbar, so the card's heights use the real visible height instead.
+function setVh() { document.documentElement.style.setProperty("--vh", innerHeight / 100 + "px"); }
 function sheetHeights() {
   const sh = $("sheet"), vh = innerHeight;
   const safe = parseFloat(getComputedStyle(sh).paddingBottom) - 12 || 0;
   const tall = sh.classList.contains("tall");
   return { min: (tall ? 150 : 96) + safe, mid: vh * (tall ? 0.66 : 0.46), max: vh * 0.86 };
 }
+// The resting positions that really look different. A short station card has no separate "full" height;
+// offering one made the next swipe down seem to do nothing.
+function sheetSteps() {
+  const sh = $("sheet"), H = sheetHeights();
+  let full = Infinity;
+  if (sh.classList.contains("tall")) {
+    const v = $("view-station"), top = v.scrollTop;
+    const { maxHeight, transition } = sh.style;
+    sh.style.transition = "none"; sh.style.maxHeight = "none";
+    full = sh.offsetHeight;
+    sh.style.maxHeight = maxHeight; void sh.offsetHeight; sh.style.transition = transition;
+    v.scrollTop = top;
+  }
+  const steps = [["min", H.min], ["mid", Math.min(H.mid, full)]];
+  if (Math.min(H.max, full) - steps[1][1] > 24) steps.push(["max", Math.min(H.max, full)]);
+  return steps;
+}
 function setupSheetDrag() {
   const sheet = $("sheet");
   let d = null; // current gesture
-  const scrollerOf = (el) => el.closest?.("#list, #view-station");
   const begin = (y, target) => {
     if (sheet.classList.contains("nav")) return;
-    const t = performance.now();
-    d = { y0: y, h0: sheet.offsetHeight, scroller: target.closest?.("#grip") ? null : scrollerOf(target), dragging: false, lastY: y, lastT: t, v: 0 };
+    d = { y0: y, y, h0: sheet.offsetHeight, scroller: target.closest?.("#grip") ? null : target.closest?.("#list, #view-station"), dragging: false, trail: [[y, performance.now()]] };
   };
   const move = (y, e) => {
     if (!d) return;
-    const dy = y - d.y0;
+    d.y = y;
+    d.trail.push([y, performance.now()]);
+    if (d.trail.length > 6) d.trail.shift();
     if (!d.dragging) {
+      const dy = y - d.y0;
       if (Math.abs(dy) < 8) return;
       const sc = d.scroller;
       // inside the list: let it scroll, unless it's at the top and you pull down, or the card can still grow
-      if (sc && !(dy > 0 && sc.scrollTop <= 0) && !(dy < 0 && sheetState() !== "max")) { d = null; return; }
+      if (sc && !(dy > 0 && sc.scrollTop <= 0) && !(dy < 0 && sheetState() !== "max" && sheetSteps().length > 2)) { d = null; return; }
       d.dragging = true;
-      d.y0 = y;
-      if (sheet.classList.contains("searching")) { $("search").blur(); sheet.classList.remove("searching"); d.h0 = sheet.offsetHeight; }
+      if (sheet.classList.contains("searching")) { $("search").blur(); sheet.classList.remove("searching"); d.h0 = sheet.offsetHeight; d.y0 = y; }
+      d.steps = sheetSteps();
       sheet.classList.add("dragging");
     }
-    if (e.cancelable) e.preventDefault();
-    const H = sheetHeights();
-    sheet.style.maxHeight = Math.max(H.min, Math.min(H.max, d.h0 - (y - d.y0))) + "px";
-    const now = performance.now();
-    d.v = (y - d.lastY) / Math.max(1, now - d.lastT); // px per ms, + = moving down
-    d.lastY = y; d.lastT = now;
+    if (e?.cancelable) e.preventDefault();
+    const top = d.steps[d.steps.length - 1][1];
+    d.h = Math.max(d.steps[0][1], Math.min(top, d.h0 - (y - d.y0)));
+    sheet.style.maxHeight = d.h + "px";
   };
-  const finish = () => {
+  const finish = (y) => {
     if (!d) return;
+    if (y != null) move(y); // very fast flicks can arrive with no "move" events at all
     const g = d; d = null;
-    if (!g.dragging) return;
+    if (!g?.dragging) return;
     S.sheetDragged = true; setTimeout(() => (S.sheetDragged = false), 50); // don't treat the drag as a tap
-    const h = sheet.offsetHeight, H = sheetHeights();
     sheet.classList.remove("dragging");
     sheet.style.maxHeight = "";
-    let state;
-    if (g.v > 0.4) state = h > H.mid + 10 ? "mid" : "min";        // flicked down
-    else if (g.v < -0.4) state = h < H.mid - 10 ? "mid" : "max";  // flicked up
-    else state = ["min", "mid", "max"].reduce((a, b) => (Math.abs(H[b] - h) < Math.abs(H[a] - h) ? b : a)); // nearest
+    const [[ya, ta], [yb, tb]] = [g.trail[0], g.trail[g.trail.length - 1]];
+    const v = (yb - ya) / Math.max(16, tb - ta); // px per ms, + = moving down
+    const moved = g.y - g.y0;
+    const nearest = (list) => list.reduce((a, b) => (Math.abs(b[1] - g.h) < Math.abs(a[1] - g.h) ? b : a));
+    // a flick or a clear drag always goes somewhere in that direction, never back to where it started
+    const onward = moved > 0 ? g.steps.filter((x) => x[1] < g.h0 - 12) : g.steps.filter((x) => x[1] > g.h0 + 12);
+    const pick = (Math.abs(v) > 0.3 && Math.sign(v) === Math.sign(moved)) || Math.abs(moved) > 60;
+    const [state] = nearest(pick && onward.length ? onward : g.steps);
     setSheet(state);
     if (state !== "max") $("list").scrollTop = 0;
   };
-  sheet.addEventListener("touchstart", (e) => { if (e.touches.length === 1) begin(e.touches[0].clientY, e.target); }, { passive: true });
+  sheet.addEventListener("touchstart", (e) => { if (e.touches.length === 1) begin(e.touches[0].clientY, e.target); else d = null; }, { passive: true });
   sheet.addEventListener("touchmove", (e) => move(e.touches[0].clientY, e), { passive: false });
-  sheet.addEventListener("touchend", finish);
-  sheet.addEventListener("touchcancel", finish);
+  sheet.addEventListener("touchend", (e) => finish(e.changedTouches[0]?.clientY));
+  sheet.addEventListener("touchcancel", () => finish());
   // mouse (desktop): drag the handle
   $("grip").addEventListener("mousedown", (e) => {
     begin(e.clientY, e.target);
@@ -631,6 +678,7 @@ function selectStation(id) {
   $("st-name2").textContent = alt.join(" · ");
   const meta = [];
   if (s.user) meta.push("Added by you" + (s.note ? ": " + s.note : ""));
+  if (s.also) meta.push("Also called: " + s.also.join(" · "));
   if (s.brand) meta.push("Brand: " + s.brand);
   if (s.hours) meta.push("Hours: " + s.hours);
   if (s.fuels) meta.push("Fuel: " + s.fuels.join(", "));
@@ -753,13 +801,13 @@ function computePreview(fit) {
   renderRouteChoice();
   if (!S.preview) $("st-route").textContent = msg;
   if (fit) {
-    const pad = { top: 90, bottom: $("sheet").offsetHeight + 30, left: 40, right: 40 };
+    const pad = fitPad();
     if (S.preview) {
       const b = new maplibregl.LngLatBounds();
       S.routes.forEach((r) => r.coords.forEach((c) => b.extend(c)));
       S.map.fitBounds(b, { padding: pad, maxZoom: 16.5, duration: 700 });
     } else {
-      S.map.easeTo({ center: [s.lon, s.lat], zoom: Math.max(S.map.getZoom(), 15), padding: pad, duration: 700 });
+      S.map.easeTo({ center: [s.lon, s.lat], zoom: Math.max(S.map.getZoom(), 15), offset: aboveCard(), duration: 700 });
     }
   }
 }
@@ -780,8 +828,28 @@ function makeNavigator(route) {
   });
 }
 
+// Remember where you're driving, so a phone call or iOS closing the app doesn't lose the route.
+const LS_NAV = "mfuel.nav";
+function rememberNav(id) {
+  try { id ? localStorage.setItem(LS_NAV, JSON.stringify({ id, t: Date.now() })) : localStorage.removeItem(LS_NAV); } catch {}
+  S.navSavedAt = Date.now();
+}
+function offerResume() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(LS_NAV) || "null"); } catch {}
+  const s = saved && S.stations.find((x) => idsOf(x).includes(saved.id));
+  if (!s || Date.now() - saved.t > 45 * 60000) return rememberNav(null);
+  showHint(`You were driving to <b dir="auto">${esc(stationTitle(s))}</b>.`, async () => {
+    for (let i = 0; i < 40 && !S.me; i++) await new Promise((r) => setTimeout(r, 250));
+    if (!S.me) return toast("Waiting for GPS… try again in a moment.");
+    selectStation(s.id);
+    startNav(false);
+  }, { ok: "Continue", no: "No", onNo: () => rememberNav(null), first: true });
+}
+
 function startNav(simulate) {
   if (!S.preview) return;
+  if (!simulate) rememberNav(S.selected.id);
   S.navRoute = S.preview;
   S.nav = makeNavigator(S.navRoute);
   S.follow = true;
@@ -789,7 +857,7 @@ function startNav(simulate) {
   showView("nav");
   $("nav-top").hidden = false;
   $("topbar").hidden = true;
-  $("hint").hidden = true;
+  renderHint();
   $("btn-recenter").hidden = true;
   S.marker.getElement().classList.add("nav");
   setVoiceButton();
@@ -813,6 +881,7 @@ function renderNav(u) {
   $("nav-remaining").textContent = Fmt.dist(u.remaining);
   $("nav-arrive").textContent = Fmt.clock(new Date(Date.now() + u.eta * 1000));
   S.navSnap = u.snapped;
+  if (!S.sim && Date.now() - (S.navSavedAt || 0) > 30000 && S.navRoute) rememberNav(S.navRoute.station.id);
 }
 
 function reroute(fix) {
@@ -834,6 +903,7 @@ function reroute(fix) {
 }
 
 function arrived() {
+  rememberNav(null);
   $("nav-icon").innerHTML = arrowSvg("arrive");
   $("nav-dist").textContent = "Arrived";
   $("nav-instr").textContent = stationTitle(S.navRoute.station);
@@ -844,6 +914,7 @@ function arrived() {
 }
 
 function endNav() {
+  if (!S.sim) rememberNav(null);
   stopSim();
   S.nav = null; S.navRoute = null;
   wake(false);
@@ -852,9 +923,12 @@ function endNav() {
   $("topbar").hidden = false;
   $("btn-recenter").hidden = true;
   S.marker.getElement().classList.remove("nav");
-  S.map.easeTo({ pitch: 0, bearing: 0, padding: { top: 0, bottom: 0, left: 0, right: 0 }, duration: 600 });
+  S.map.stop();
+  S.map.jumpTo({ pitch: 0, bearing: 0, padding: { top: 0, bottom: 0, left: 0, right: 0 } }); // at once: a new zoom starts right after
   if (S.selected) { showView("station"); computePreview(true); } else showView("home");
   if (S.gps && !S.me?.manual) setMe(S.gps);
+  if (S.updateReady) offerReload();
+  renderHint();
 }
 
 function followCam(fix) {
@@ -892,11 +966,19 @@ function startSim() {
 }
 function stopSim() { if (S.sim) { clearInterval(S.sim); S.sim = null; } }
 
+// Keep the screen on while navigating. iOS drops the lock when the app is left, so it is asked for again.
 async function wake(on) {
+  if (!on) { const l = S.wakeLock; S.wakeLock = null; try { await l?.release(); } catch {} return; }
+  if (S.wakeLock || !S.nav || document.visibilityState !== "visible") return;
   try {
-    if (on && "wakeLock" in navigator) S.wakeLock = await navigator.wakeLock.request("screen");
-    else if (!on && S.wakeLock) { await S.wakeLock.release(); S.wakeLock = null; }
-  } catch {}
+    const l = await navigator.wakeLock.request("screen");
+    if (!S.nav) { l.release(); return; }
+    S.wakeLock = l;
+    l.addEventListener("release", () => { if (S.wakeLock === l) S.wakeLock = null; });
+  } catch (e) {
+    S.wakeError = String(e?.name || e);
+    if (!S.wakeWarned) { S.wakeWarned = true; toast("Your iPhone may turn the screen off. Set Auto-Lock to Never while you drive.", 6000); }
+  }
 }
 
 function setVoiceButton() {
@@ -906,11 +988,20 @@ function setVoiceButton() {
 }
 
 /* ---------- location ---------- */
+// Centre on a point in the part of the map you can see, above the card. (Uses an offset: map "padding"
+// would stay behind and break later zooms.)
+const aboveCard = () => [0, (70 - Math.min($("sheet").offsetHeight, innerHeight * 0.7)) / 2];
+// Padding for fitting a route: never so large that nothing fits between the top bar and the card.
+const fitPad = (side = 40) => ({ top: 90, bottom: Math.min($("sheet").offsetHeight + 30, innerHeight - 90 - 130), left: side, right: side });
 function startGPS() {
   if (!("geolocation" in navigator)) { toast("This phone doesn't share location with the app."); return; }
-  navigator.geolocation.watchPosition(onGps, (err) => {
-    if (err.code === 1) {
-      showHint("Location is off for this app. On iPhone: Settings → Privacy &amp; Security → Location Services → Safari Websites → While Using. You can also long-press the map to set your location.");
+  if (S.watchId != null) navigator.geolocation.clearWatch(S.watchId); // asked again from the locate button
+  S.gpsOff = false;
+  S.watchId = navigator.geolocation.watchPosition(onGps, (err) => {
+    if (err.code === 1 && !S.gps) {
+      S.gpsOff = true;
+      renderList();
+      showHint("Location is off for this app. On iPhone: Settings → Privacy &amp; Security → Location Services → Safari Websites → While Using. You can also long-press the map to set your location.", null, { key: "location" });
     }
   }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
 }
@@ -919,9 +1010,11 @@ function onGps(pos) {
   const fix = { lat: c.latitude, lon: c.longitude, accuracy: c.accuracy, speed: c.speed, heading: c.heading != null && !isNaN(c.heading) ? c.heading : null };
   const first = !S.gps;
   S.gps = fix;
+  S.gpsOff = false;
+  if (first) dropHint("location");
   if (S.sim || (S.me?.manual && !S.nav)) return;
   setMe(fix);
-  if (first && !S.selected && !S.nav) S.map?.easeTo({ center: [fix.lon, fix.lat], zoom: Math.max(S.map.getZoom(), 13.5), duration: 800 });
+  if (first && !S.selected && !S.nav) S.map?.easeTo({ center: [fix.lon, fix.lat], zoom: Math.max(S.map.getZoom(), 13.5), duration: 800, offset: aboveCard() });
 }
 function setMe(fix) {
   S.me = fix;
@@ -987,21 +1080,27 @@ async function openSettings() {
   $("dlg-settings").showModal();
 }
 
+function offerReload() {
+  if (S.nav) { S.updateReady = true; return; } // never interrupt a drive
+  S.updateReady = false;
+  showHint("A new version is ready.", () => location.reload(), { ok: "Open it", no: "Later", key: "update", first: true });
+}
 async function runSync(manual) {
   if (!S.swOk) { setStatus("bad", "Offline not supported here"); return; }
+  const had = await Offline.installed().catch(() => null);
+  // already saved: say so straight away and check for updates quietly, even on a weak signal
+  if (had && !manual) setStatus("ok", "Offline ready"); else setStatus("busy", "Checking…");
   try {
-    setStatus("busy", "Checking…");
     const r = await Offline.sync((done, total) => {
-      if (total > 0) setStatus("busy", `Saving offline ${Math.floor((done / total) * 100)}%`);
+      if (total > 0) setStatus("busy", `${had ? "Updating" : "Saving offline"} ${Math.floor((done / total) * 100)}%`);
     });
     setStatus("ok", "Offline ready");
-    if (r.wasInstalled && r.codeChanged) showHint("A new version was downloaded.", () => location.reload());
-    else if (manual) toast(r.changed ? "Updated" : "Already up to date");
+    if (r.wasInstalled && r.changed) { if (manual) $("dlg-settings").close(); offerReload(); }
+    else if (manual) toast("Already up to date");
   } catch (e) {
     console.warn("sync", e);
-    const inst = await Offline.installed().catch(() => null);
-    if (inst) { setStatus("ok", "Offline ready"); if (manual) toast("No internet – using the saved copy"); }
-    else setStatus("bad", "Not saved – needs internet once");
+    if (had) { setStatus("ok", "Offline ready"); if (manual) toast("No internet, or the signal is too weak. Using the saved copy."); }
+    else { setStatus("bad", "Not saved – needs internet once"); }
   }
 }
 
@@ -1050,7 +1149,7 @@ function wire() {
   };
   $("btn-recenter").onclick = () => { S.follow = true; $("btn-recenter").hidden = true; if (S.me) followCam(S.me); };
   $("btn-nearest").onclick = () => {
-    if (!S.me) return toast("Waiting for your location… or long-press the map to set it.");
+    if (!S.me) { if (S.gpsOff) startGPS(); return toast("Waiting for your location… or long-press the map to set it."); }
     let best = null;
     if (S.costs) for (const s of shown()) { const c = S.costs.get(s.id); if (c && (!best || c.time < best.c)) best = { s, c: c.time }; }
     if (!best) for (const s of shown()) { const d = Geo.dist(S.me.lat, S.me.lon, s.lat, s.lon); if (!best || d < best.c) best = { s, c: d }; }
@@ -1060,8 +1159,8 @@ function wire() {
   $("btn-locate").onclick = () => {
     if (S.me?.manual) { S.me = null; if (S.gps) setMe(S.gps); toast("Back to GPS location"); }
     if (S.nav) { S.follow = true; $("btn-recenter").hidden = true; if (S.me) followCam(S.me); return; }
-    if (S.gps) S.map.easeTo({ center: [S.gps.lon, S.gps.lat], zoom: Math.max(S.map.getZoom(), 15), duration: 600 });
-    else toast("Waiting for GPS… go outside for a faster fix.");
+    if (S.gps) S.map.easeTo({ center: [S.gps.lon, S.gps.lat], zoom: Math.max(S.map.getZoom(), 15), duration: 600, offset: aboveCard() });
+    else { toast(S.gpsOff ? "Asking for your location again…" : "Waiting for GPS… go outside for a faster fix."); startGPS(); }
   };
   $("menu").addEventListener("click", (e) => {
     const act = e.target.closest("button")?.dataset.act;
@@ -1121,19 +1220,23 @@ function wire() {
     } catch { toast("That backup text isn't valid"); }
   };
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.nav) wake(true); });
+  document.addEventListener("click", () => { if (S.nav) wake(true); }, true); // any tap retries, in case iOS refused it earlier
   new ResizeObserver(() => document.documentElement.style.setProperty("--sheet-h", $("sheet").offsetHeight + "px")).observe($("sheet"));
 }
 
 /* ---------- start ---------- */
 async function boot() {
+  setVh();
+  addEventListener("resize", setVh);
   Voice.init();
   try { Voice.enabled = localStorage.getItem(LS_VOICE) !== "off"; } catch {}
   const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   const standalone = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
   if (isIOS && !standalone) {
-    showHint("<b>To use without internet:</b> tap Share → <b>Add to Home Screen</b>, then open Mosul Fuel from your Home Screen (it saves its own copy there).");
+    showHint("<b>To use without internet:</b> tap <b>•••</b> → <b>Share</b> → <b>View More</b> → <b>Add to Home Screen</b> (older iPhones: the Share button), then open Mosul Fuel from there. It saves its own copy.");
   }
-  S.swOk = await Offline.register();
+  // Don't wait for this: on a dead-slow signal iPhones only answer after minutes, and the map must open now.
+  const registered = Offline.register();
   try {
     await initMap();
   } catch (e) {
@@ -1145,6 +1248,8 @@ async function boot() {
   wire();
   startGPS();
   loadData().catch((e) => { console.error(e); toast("Couldn't load stations/roads: " + e.message, 6000); });
-  runSync(false);
+  S.swOk = !!navigator.serviceWorker?.controller; // already running from the saved copy
+  if (S.swOk) runSync(false);
+  else registered.then((ok) => { S.swOk = ok; runSync(false); });
 }
 boot();
