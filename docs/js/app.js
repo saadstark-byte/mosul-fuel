@@ -159,6 +159,17 @@ function fuelIcon(color) {
   return g.getImageData(0, 0, w, h);
 }
 
+function turnHead() { // tip of the turn arrow
+  const s = 64, c = document.createElement("canvas");
+  c.width = c.height = s;
+  const g = c.getContext("2d");
+  g.beginPath(); g.moveTo(32, 8); g.lineTo(55, 38); g.lineTo(9, 38); g.closePath();
+  g.lineJoin = "round"; g.lineWidth = 11; g.strokeStyle = "#0a3a94"; g.stroke();
+  g.lineWidth = 3; g.strokeStyle = "#fff"; g.stroke();
+  g.fillStyle = "#fff"; g.fill();
+  return g.getImageData(0, 0, s, s);
+}
+
 // Landmarks you can steer by: small round badges drawn on the phone (no extra download).
 function landmarkIcon(color, draw) {
   const s = 40, c = document.createElement("canvas");
@@ -308,8 +319,23 @@ async function initMap() {
 
   const el = document.createElement("div");
   el.className = "me";
-  el.innerHTML = '<div class="cone"></div><div class="core"></div><svg class="arrow" viewBox="0 0 40 40"><path d="M20 3 33 35 20 28 7 35z" fill="#1c7ed6" stroke="#fff" stroke-width="3" stroke-linejoin="round"/></svg>';
-  S.marker = new maplibregl.Marker({ element: el, rotationAlignment: "map", pitchAlignment: "map" });
+  el.innerHTML = `<div class="cone"></div><div class="core"></div><div class="halo"></div>
+    <svg class="arrow" viewBox="0 0 80 96" aria-hidden="true"><defs>
+      <linearGradient id="ar-l" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7cc4ff"/><stop offset="1" stop-color="#2f8bff"/></linearGradient>
+      <linearGradient id="ar-r" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2f8bff"/><stop offset="1" stop-color="#0a4fd6"/></linearGradient>
+      <radialGradient id="ar-s"><stop offset="0" stop-color="#000" stop-opacity=".42"/><stop offset=".62" stop-color="#000" stop-opacity=".2"/><stop offset="1" stop-color="#000" stop-opacity="0"/></radialGradient></defs>
+      <ellipse cx="40" cy="60" rx="39" ry="35" fill="url(#ar-s)"/>
+      <path d="M40 12 71 82 40 68 9 82z" fill="#0b3a94" stroke="#0b3a94" stroke-width="9" stroke-linejoin="round"/>
+      <path d="M40 7 71 77 40 63 9 77z" fill="#fff" stroke="#fff" stroke-width="9" stroke-linejoin="round"/>
+      <path d="M40 9 12 75 40 62z" fill="url(#ar-l)"/><path d="M40 9 68 75 40 62z" fill="url(#ar-r)"/></svg>`;
+  S.marker = new maplibregl.Marker({ element: el, rotationAlignment: "map", pitchAlignment: "map", subpixelPositioning: true });
+  // While a finger is on the map the camera holds still, otherwise it would fight the drag.
+  const canvas = S.map.getCanvasContainer();
+  canvas.addEventListener("touchstart", () => { Glide.touching = true; }, { passive: true });
+  for (const ev of ["touchend", "touchcancel"]) canvas.addEventListener(ev, (e) => { if (!e.touches.length) Glide.touching = false; }, { passive: true });
+  canvas.addEventListener("mousedown", () => { Glide.touching = true; });
+  addEventListener("mouseup", () => { Glide.touching = false; });
+  canvas.addEventListener("wheel", (e) => stopFollow({ originalEvent: e }), { passive: true });
 }
 
 function addAppLayers() {
@@ -327,6 +353,11 @@ function addAppLayers() {
     layout: { "line-join": "round", "line-cap": "round" },
     paint: { "line-color": "#b9c2cb", "line-width": ["interpolate", ["exponential", 1.5], ["zoom"], 10, 3.5, 13, 5, 16, 9, 18, 14] } }, firstSymbol);
   map.addSource("route", { type: "geojson", data: routeGeoJSON(S.nav ? S.navRoute : S.preview) });
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  map.addSource("glow", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+  map.addLayer({ id: "route-glow", type: "line", source: "glow",
+    layout: { "line-join": "round", "line-cap": "round" },
+    paint: { "line-color": "#2f80ff", "line-opacity": dark ? 0.38 : 0.22, "line-blur": ["interpolate", ["linear"], ["zoom"], 12, 5, 17, 16], "line-width": ["interpolate", ["exponential", 1.5], ["zoom"], 10, 12, 13, 18, 16, 34, 18, 50] } }, firstSymbol);
   map.addLayer({ id: "route-casing", type: "line", source: "route", filter: ["==", ["get", "kind"], "road"],
     layout: { "line-join": "round", "line-cap": "round" },
     paint: { "line-color": "#0b57d0", "line-width": ["interpolate", ["exponential", 1.5], ["zoom"], 10, 7, 13, 9.5, 16, 16, 18, 23] } }, firstSymbol);
@@ -337,7 +368,26 @@ function addAppLayers() {
     layout: { "line-cap": "round", "line-join": "round" },
     paint: { "line-color": "#2f80ff", "line-width": ["interpolate", ["linear"], ["zoom"], 10, 3, 16, 5.5], "line-dasharray": [0.1, 1.8] } }, firstSymbol);
 
-  addLandmarks(map, matchMedia("(prefers-color-scheme: dark)").matches);
+  // road already driven
+  const W = (a) => ["interpolate", ["exponential", 1.5], ["zoom"], 10, a[0], 13, a[1], 16, a[2], 18, a[3]];
+  map.addSource("passed", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+  map.addLayer({ id: "passed-casing", type: "line", source: "passed", layout: { "line-join": "round", "line-cap": "round" },
+    paint: { "line-color": dark ? "#39434e" : "#8d9aa8", "line-width": W([7, 9.5, 16.5, 23.5]) } }, firstSymbol);
+  map.addLayer({ id: "passed-line", type: "line", source: "passed", layout: { "line-join": "round", "line-cap": "round" },
+    paint: { "line-color": dark ? "#596673" : "#c3ccd6", "line-width": W([4.5, 6.5, 11, 16]) } }, firstSymbol);
+  addLandmarks(map, dark);
+  // white arrow through the next turn
+  if (!map.hasImage("turn-head")) map.addImage("turn-head", turnHead(), { pixelRatio: 2 });
+  map.addSource("turn", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+  map.addLayer({ id: "turn-casing", type: "line", source: "turn", minzoom: 14, filter: ["==", ["get", "kind"], "line"], layout: { "line-join": "round", "line-cap": "round" },
+    paint: { "line-color": "#0a3a94", "line-width": W([2, 5, 11.5, 17]) } }, firstSymbol);
+  map.addLayer({ id: "turn-line", type: "line", source: "turn", minzoom: 14, filter: ["==", ["get", "kind"], "line"], layout: { "line-join": "round", "line-cap": "round" },
+    paint: { "line-color": "#ffffff", "line-width": W([1, 3, 7.5, 12]) } }, firstSymbol);
+  map.addLayer({ id: "turn-head", type: "symbol", source: "turn", minzoom: 14, filter: ["==", ["get", "kind"], "head"],
+    layout: { "icon-image": "turn-head", "icon-rotate": ["get", "b"], "icon-rotation-alignment": "map", "icon-pitch-alignment": "map", "icon-allow-overlap": true, "icon-ignore-placement": true,
+      "icon-size": ["interpolate", ["exponential", 1.5], ["zoom"], 14, 0.4, 16, 0.85, 18, 1.3] } });
+  if (S.nav && S.navU) drawTurn(S.navU.step);
+  if (!S.nav && S.preview) drawGlow(S.preview.coords.slice(0, S.preview.roadEnd + 1));
   map.addSource("stations", { type: "geojson", data: stationsGeoJSON() });
   map.addLayer({ id: "stations-icon", type: "symbol", source: "stations",
     layout: {
@@ -372,7 +422,7 @@ function routeGeoJSON(r) {
   if (r.coords.length > r.roadEnd + 1) feats.push({ type: "Feature", properties: { kind: "tail" }, geometry: { type: "LineString", coordinates: r.coords.slice(r.roadEnd) } });
   return { type: "FeatureCollection", features: feats };
 }
-function drawRoute(r) { S.map?.getSource("route")?.setData(routeGeoJSON(r)); drawAlts(); }
+function drawRoute(r) { S.map?.getSource("route")?.setData(routeGeoJSON(r)); drawGlow(r && !S.nav ? r.coords.slice(0, r.roadEnd + 1) : null); drawAlts(); }
 function altsGeoJSON() {
   const feats = S.nav ? [] : (S.routes || []).map((r, i) => (i === S.routeIdx ? null : {
     type: "Feature", properties: { i }, geometry: { type: "LineString", coordinates: r.coords.slice(0, r.roadEnd + 1) },
@@ -865,23 +915,71 @@ function startNav(simulate) {
   Voice.say(`Starting route. ${S.navRoute.steps[0].say}.`, true);
   wake(true);
   renderNav({ step: S.navRoute.steps[1] || S.navRoute.steps[0], next: S.navRoute.steps[2], toNext: S.navRoute.steps[1]?.at || 0, remaining: S.navRoute.total, eta: S.navRoute.time });
+  document.body.classList.add("driving");
+  S.previewing = !!simulate;
+  showSpeed(null);
+  Glide.start(S.navRoute, simulate ? null : S.me);
   if (simulate) startSim();
-  else if (S.me) { S.nav.update(S.me); followCam(S.me); }
+  else if (S.me) setMe(S.me);
 }
 
 function renderNav(u) {
   if (!u) return;
-  $("nav-icon").innerHTML = arrowSvg(u.step.modifier, u.step.exit);
-  $("nav-dist").textContent = Fmt.dist(u.toNext);
-  $("nav-instr").textContent = u.step.text;
-  const then = u.next && u.next.at - u.step.at < 300 && u.step.type !== "arrive";
-  $("nav-then").hidden = !then;
-  if (then) $("nav-then").innerHTML = `Then ${arrowSvg(u.next.modifier, u.next.exit)} <span dir="auto">${esc(u.next.text)}</span>`;
+  const changed = S.navU?.step !== u.step;
+  S.navU = u;
+  if (changed) {
+    S.navFrom = Math.max(60, Math.min(500, u.toNext)); // the bar fills over the last 500 m (or less)
+    $("nav-icon").innerHTML = arrowSvg(u.step.modifier, u.step.exit);
+    $("nav-instr").textContent = u.step.text;
+    const then = u.next && u.next.at - u.step.at < 300 && u.step.type !== "arrive";
+    $("nav-then").hidden = !then;
+    if (then) $("nav-then").innerHTML = `Then ${arrowSvg(u.next.modifier, u.next.exit)} <span dir="auto">${esc(u.next.text)}</span>`;
+    drawTurn(u.step);
+    // a small slide-in tells you the instruction is a new one
+    const box = $("nav-top").querySelector(".nav-main");
+    box.classList.remove("fresh"); void box.offsetWidth; box.classList.add("fresh");
+  }
   $("nav-eta-min").textContent = Fmt.time(u.eta);
   $("nav-remaining").textContent = Fmt.dist(u.remaining);
   $("nav-arrive").textContent = Fmt.clock(new Date(Date.now() + u.eta * 1000));
-  S.navSnap = u.snapped;
+  tickBanner(Glide.route === S.navRoute && Glide.fix ? Glide.along : u.along ?? 0);
   if (!S.sim && Date.now() - (S.navSavedAt || 0) > 30000 && S.navRoute) rememberNav(S.navRoute.station.id);
+}
+// Distance to the turn, counted down from where the arrow is drawn (several times a second).
+function tickBanner(along) {
+  const u = S.navU;
+  if (!u || S.nav?.arrived) return;
+  const left = Math.max(0, u.step.at - along), text = Fmt.dist(left), el = $("nav-dist");
+  if (el.textContent !== text) el.textContent = text;
+  $("nav-bar").style.transform = `scaleX(${left > 500 ? 0 : Math.max(0, Math.min(1, 1 - left / S.navFrom)).toFixed(3)})`;
+  $("nav-top").classList.toggle("near", left < 60 && u.step.type !== "continue");
+}
+function showSpeed(v) {
+  const el = $("speed");
+  el.hidden = !S.nav || S.nav.arrived || v == null || v < 0;
+  if (!el.hidden) $("speed-n").textContent = Math.round(v * 3.6);
+}
+const lineData = (coords) => ({ type: "FeatureCollection", features: coords?.length > 1 ? [{ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: coords } }] : [] });
+// Soft light around the road still ahead.
+function drawGlow(coords) { S.map?.getSource("glow")?.setData(lineData(coords)); }
+// Road already driven, in grey under the arrow.
+function drawPassed(coords) {
+  S.map?.getSource("passed")?.setData(lineData(coords));
+}
+// White arrow painted on the road through the next turn.
+function drawTurn(step) {
+  const src = S.map?.getSource("turn"), r = S.navRoute;
+  if (!src) return;
+  if (!step || !r || !["turn", "roundabout"].includes(step.type)) return src.setData({ type: "FeatureCollection", features: [] });
+  const end = step.exitJ != null ? r.cum[Math.min(step.exitJ, r.cum.length - 1)] : step.at;
+  const a = Math.max(0, step.at - 32), b = Math.min(r.cum[r.roadEnd], end + 34);
+  const point = (s) => { let i = 1; while (i < r.cum.length - 1 && r.cum[i] < s) i++; const L = r.cum[i] - r.cum[i - 1], f = L > 0 ? (s - r.cum[i - 1]) / L : 0; return r.coords[i - 1].map((v, k) => v + f * (r.coords[i][k] - v)); };
+  const line = [point(a), ...r.coords.filter((_, i) => r.cum[i] > a && r.cum[i] < b), point(b)];
+  const p = point(b - 6), q = line[line.length - 1];
+  src.setData({ type: "FeatureCollection", features: [
+    { type: "Feature", properties: { kind: "line" }, geometry: { type: "LineString", coordinates: line } },
+    { type: "Feature", properties: { kind: "head", b: Geo.bearing(p[1], p[0], q[1], q[0]) }, geometry: { type: "Point", coordinates: q } },
+  ] });
 }
 
 function reroute(fix) {
@@ -896,6 +994,8 @@ function reroute(fix) {
   S.navRoute = buildRoute(S.graph, sn, p, st);
   S.nav = makeNavigator(S.navRoute);
   drawRoute(S.navRoute);
+  drawPassed(null);
+  Glide.setRoute(S.navRoute);
   S.reroutes = (S.reroutes || 0) + 1;
   if (Date.now() - (S.lastRerouteSpoken || 0) > 30000) { S.lastRerouteSpoken = Date.now(); Voice.say("Rerouting.", true); }
   toast(`New route: ${Fmt.time(S.navRoute.time)} · ${Fmt.dist(S.navRoute.total)}`);
@@ -908,13 +1008,18 @@ function arrived() {
   $("nav-dist").textContent = "Arrived";
   $("nav-instr").textContent = stationTitle(S.navRoute.station);
   $("nav-then").hidden = true;
+  S.navU = null;
+  $("nav-top").classList.remove("near");
+  $("nav-bar").style.transform = "scaleX(1)";
+  drawTurn(null);
   $("nav-eta-min").textContent = "0 min";
   $("nav-remaining").textContent = "0 m";
   stopSim();
 }
 
 function endNav() {
-  if (!S.sim) rememberNav(null);
+  if (!S.previewing) rememberNav(null);
+  S.previewing = false;
   stopSim();
   S.nav = null; S.navRoute = null;
   wake(false);
@@ -922,29 +1027,19 @@ function endNav() {
   $("nav-top").hidden = true;
   $("topbar").hidden = false;
   $("btn-recenter").hidden = true;
+  Glide.stop();
+  S.navU = null;
+  document.body.classList.remove("driving");
+  showSpeed(null);
+  drawPassed(null); drawTurn(null);
   S.marker.getElement().classList.remove("nav");
+  S.marker.setRotation(0);
   S.map.stop();
   S.map.jumpTo({ pitch: 0, bearing: 0, padding: { top: 0, bottom: 0, left: 0, right: 0 } }); // at once: a new zoom starts right after
   if (S.selected) { showView("station"); computePreview(true); } else showView("home");
   if (S.gps && !S.me?.manual) setMe(S.gps);
   if (S.updateReady) offerReload();
   renderHint();
-}
-
-function followCam(fix) {
-  if (!S.follow || !S.map) return;
-  const kmh = (fix.speed || 0) * 3.6;
-  const zoom = kmh > 70 ? 15.6 : kmh > 40 ? 16.2 : 16.8;
-  let bearing = S.map.getBearing();
-  if (fix.heading != null && fix.speed > 2) bearing = fix.heading;
-  else if (S.navSnap && S.navRoute) {
-    const c = S.navRoute.coords, i = Math.min(S.navSnap.i, c.length - 2);
-    bearing = Geo.bearing(c[i][1], c[i][0], c[i + 1][1], c[i + 1][0]);
-  }
-  S.map.easeTo({
-    center: [fix.lon, fix.lat], bearing, pitch: 50, zoom, duration: 950, easing: (t) => t,
-    padding: { top: Math.round(innerHeight * 0.42), bottom: $("sheet").offsetHeight + 10, left: 0, right: 0 },
-  });
 }
 
 // "Preview drive": fake GPS fixes moving along the route, so you can see how it works at home.
@@ -997,6 +1092,8 @@ function startGPS() {
   if (!("geolocation" in navigator)) { toast("This phone doesn't share location with the app."); return; }
   if (S.watchId != null) navigator.geolocation.clearWatch(S.watchId); // asked again from the locate button
   S.gpsOff = false;
+  S.gpsAt = Date.now();
+  if (!S.gpsGuard) S.gpsGuard = setInterval(gpsWatchdog, 2000);
   S.watchId = navigator.geolocation.watchPosition(onGps, (err) => {
     if (err.code === 1 && !S.gps) {
       S.gpsOff = true;
@@ -1005,35 +1102,39 @@ function startGPS() {
     }
   }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
 }
+// After a reload or coming back from another app, iPhones sometimes send one old position and then
+// nothing more. Asking again wakes the GPS up, so do that whenever it goes quiet.
+function gpsWatchdog() {
+  if (document.visibilityState !== "visible" || S.gpsOff) return;
+  const quiet = Date.now() - S.gpsAt;
+  if (quiet > (S.nav ? 5000 : 12000)) { S.gpsRestarts = (S.gpsRestarts || 0) + 1; startGPS(); }
+}
 function onGps(pos) {
+  S.gpsAt = Date.now();
   const c = pos.coords;
   const fix = { lat: c.latitude, lon: c.longitude, accuracy: c.accuracy, speed: c.speed, heading: c.heading != null && !isNaN(c.heading) ? c.heading : null };
   const first = !S.gps;
   S.gps = fix;
   S.gpsOff = false;
   if (first) dropHint("location");
-  if (S.sim || (S.me?.manual && !S.nav)) return;
+  if (S.sim || S.previewing || (S.me?.manual && !S.nav)) return; // a preview drive ignores the real position until it ends
   setMe(fix);
   if (first && !S.selected && !S.nav) S.map?.easeTo({ center: [fix.lon, fix.lat], zoom: Math.max(S.map.getZoom(), 13.5), duration: 800, offset: aboveCard() });
 }
 function setMe(fix) {
   S.me = fix;
-  if (S.marker && S.map) {
-    S.marker.setLngLat([fix.lon, fix.lat]);
-    if (!S.marker._map) S.marker.addTo(S.map);
-    const el = S.marker.getElement();
-    el.classList.toggle("manual", !!fix.manual);
-    el.classList.toggle("heading", fix.heading != null && fix.speed > 1);
-    S.marker.setRotation(fix.heading != null && (fix.speed > 1 || S.nav) ? fix.heading : 0);
-  }
   if (S.nav) {
     S.nav.update(fix);
-    if (fix.heading == null && S.navSnap && S.navRoute) {
-      const c = S.navRoute.coords, i = Math.min(S.navSnap.i, c.length - 2);
-      S.marker.setRotation(Geo.bearing(c[i][1], c[i][0], c[i + 1][1], c[i + 1][0]));
-    }
-    followCam(fix);
+    if (S.nav && Glide.route) Glide.onFix(fix, S.nav);
+    showSpeed(fix.speed);
     return;
+  }
+  if (S.marker && S.map) {
+    const el = S.marker.getElement(), moving = fix.heading != null && fix.speed > 1;
+    el.classList.toggle("manual", !!fix.manual);
+    el.classList.toggle("heading", moving);
+    Glide.dot(fix);
+    if (moving) S.marker.setRotation(fix.heading);
   }
   maybeRank();
 }
@@ -1147,7 +1248,7 @@ function wire() {
     if (!Voice.enabled) speechSynthesis?.cancel?.();
     setVoiceButton();
   };
-  $("btn-recenter").onclick = () => { S.follow = true; $("btn-recenter").hidden = true; if (S.me) followCam(S.me); };
+  $("btn-recenter").onclick = () => { S.follow = true; $("btn-recenter").hidden = true; };
   $("btn-nearest").onclick = () => {
     if (!S.me) { if (S.gpsOff) startGPS(); return toast("Waiting for your location… or long-press the map to set it."); }
     let best = null;
@@ -1158,7 +1259,7 @@ function wire() {
   };
   $("btn-locate").onclick = () => {
     if (S.me?.manual) { S.me = null; if (S.gps) setMe(S.gps); toast("Back to GPS location"); }
-    if (S.nav) { S.follow = true; $("btn-recenter").hidden = true; if (S.me) followCam(S.me); return; }
+    if (S.nav) { S.follow = true; $("btn-recenter").hidden = true; return; }
     if (S.gps) S.map.easeTo({ center: [S.gps.lon, S.gps.lat], zoom: Math.max(S.map.getZoom(), 15), duration: 600, offset: aboveCard() });
     else { toast(S.gpsOff ? "Asking for your location again…" : "Waiting for GPS… go outside for a faster fix."); startGPS(); }
   };
@@ -1219,7 +1320,10 @@ function wire() {
       toast(`Restored ${n} station${n === 1 ? "" : "s"}`);
     } catch { toast("That backup text isn't valid"); }
   };
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.nav) wake(true); });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState !== "visible") return;
+    if (S.nav) wake(true);
+    if (!S.gpsOff && Date.now() - S.gpsAt > 3000) startGPS();
+  });
   document.addEventListener("click", () => { if (S.nav) wake(true); }, true); // any tap retries, in case iOS refused it earlier
   new ResizeObserver(() => document.documentElement.style.setProperty("--sheet-h", $("sheet").offsetHeight + "px")).observe($("sheet"));
 }

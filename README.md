@@ -34,6 +34,7 @@ The Home Screen app keeps its own copy, separate from Safari. That's why step 3 
 | Place names for search | `docs/data/places.json` (581) | OpenStreetMap `place=*` |
 | Routing | `docs/js/router.js` (Dijkstra / A* on the phone) | — |
 | Directions | `docs/js/nav.js` | — |
+| Smooth arrow and camera | `docs/js/glide.js` (rolls between GPS fixes, 60 frames a second) | — |
 | Offline saving | `docs/sw.js`, `docs/js/offline.js` | — |
 
 To refresh the map data later, run `zsh tools/refresh.sh`, then commit and push. Phones download the update the next time they open the app with internet. Updates are all-or-nothing: files are collected and checked first, so a dropped connection never leaves a half-updated app.

@@ -229,6 +229,7 @@ class Navigator {
       const q = this._project(fix.lat, fix.lon, true);
       if (q.dist <= tol) p = q;
     }
+    this.lastDist = p.dist; this.lastTol = tol; // how far beside the route this fix was
     if (p.dist > tol) {
       this.offCount++;
       if (this.offCount >= 2) { this.offCount = 0; this.onOffRoute(fix); return; }
